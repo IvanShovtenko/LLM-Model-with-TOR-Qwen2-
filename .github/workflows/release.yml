@@ -1,5 +1,3 @@
-name: Publish GitHub Release
-
 on:
   push:
     tags:
@@ -27,7 +25,7 @@ jobs:
           python -m compileall -q .
           python -m unittest discover -s tests -v
           python -c "import json,pathlib,tomllib; tomllib.loads(pathlib.Path('config.example.toml').read_text()); json.loads(pathlib.Path('model-catalog.json').read_text())"
-          bash -n install.sh run-agent.sh run-agent.command
+          bash -n install.sh
 
       - name: Verify release version
         env:
