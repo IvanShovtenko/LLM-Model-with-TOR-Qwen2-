@@ -18,6 +18,7 @@ import tarfile
 import tempfile
 import threading
 import time
+import tomllib
 import urllib.error
 import urllib.request
 import zipfile
@@ -268,44 +269,66 @@ def fetch_latest_geckodriver_version() -> str:
         return data["tag_name"]  # e.g., "v0.36.0"
 
 
-def fetch_latest_tor_browser_version() -> tuple[str, dict]:
-    """Fetch the latest Tor Browser version and download URLs from Tor Project API."""
-    url = "https://aus1.torproject.org/torbrowser/update_3/release/downloads.json"
-    request = urllib.request.Request(url, headers={"User-Agent": "tor-browser-mcp-installer"})
-    ctx = ssl.create_default_context()
+def fetch_latest_tor_browser_version(os_name: str | None = None, arch: str | None = None) -> tuple[str, dict]:
+    """Fetch the latest Tor Browser manifest for the current platform.
 
-    with urllib.request.urlopen(request, context=ctx, timeout=30) as response:
+    Tor Project now publishes per-platform `download-<platform>.json` files.
+    The older aggregate downloads.json is retained as a fallback for mirrors
+    that have not yet updated their manifest layout.
+    """
+    headers = {"User-Agent": "tor-browser-mcp-installer"}
+    context = ssl.create_default_context()
+
+    platform_key = None
+    url_key = None
+    if os_name == "darwin":
+        platform_key, url_key = "macos", "darwin"
+    elif os_name == "linux" and arch in ("x86_64", "aarch64"):
+        platform_key, url_key = f"linux-{arch}", f"linux_{arch}"
+    elif os_name == "win32":
+        # Tor Browser's supported Windows desktop package is currently x86_64.
+        platform_key = "windows-x86_64"
+        url_key = f"win32_{arch or 'x86_64'}"
+
+    if platform_key and url_key:
+        manifest_url = f"https://aus1.torproject.org/torbrowser/update_3/release/download-{platform_key}.json"
+        try:
+            request = urllib.request.Request(manifest_url, headers=headers)
+            with urllib.request.urlopen(request, context=context, timeout=30) as response:
+                manifest = json.loads(response.read().decode("utf-8"))
+            version = str(manifest["version"])
+            binary_url = str(manifest["binary"])
+            if not binary_url.startswith("https://"):
+                raise RuntimeError("Tor Project manifest did not contain an HTTPS binary URL")
+            return version, {url_key: binary_url}
+        except Exception as modern_error:
+            print(f"Per-platform Tor Browser manifest unavailable ({modern_error}); trying legacy manifest...")
+
+    # Backward-compatible fallback. The Tor Project marks this aggregate file
+    # deprecated, but it remains available on the official distribution host.
+    url = "https://aus1.torproject.org/torbrowser/update_3/release/downloads.json"
+    request = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(request, context=context, timeout=30) as response:
         data = json.loads(response.read().decode("utf-8"))
 
-        version = data["version"]
-        downloads = data["downloads"]
-        base_url = f"https://dist.torproject.org/torbrowser/{version}"
-
-        # Extract URLs from API, with fallback construction for missing platforms
-        urls = {
-            "darwin": (
-                downloads.get("macos", {}).get("ALL", {}).get("binary")
-                or f"{base_url}/tor-browser-macos-{version}.dmg"
-            ),
-            "linux_x86_64": (
-                downloads.get("linux-x86_64", {}).get("ALL", {}).get("binary")
-                or f"{base_url}/tor-browser-linux-x86_64-{version}.tar.xz"
-            ),
-            "linux_aarch64": (
-                downloads.get("linux-aarch64", {}).get("ALL", {}).get("binary")
-                or f"{base_url}/tor-browser-linux-aarch64-{version}.tar.xz"
-            ),
-            "win32_x86_64": (
-                downloads.get("win64", {}).get("ALL", {}).get("binary")
-                or f"{base_url}/tor-browser-windows-x86_64-portable-{version}.exe"
-            ),
-            "win32_aarch64": (
-                downloads.get("win64", {}).get("ALL", {}).get("binary")
-                or f"{base_url}/tor-browser-windows-x86_64-portable-{version}.exe"
-            ),
-        }
-
-        return version, urls
+    version = data["version"]
+    downloads = data["downloads"]
+    base_url = f"https://dist.torproject.org/torbrowser/{version}"
+    urls = {
+        "darwin": downloads.get("macos", {}).get("ALL", {}).get("binary")
+        or f"{base_url}/tor-browser-macos-{version}.dmg",
+        "linux_x86_64": downloads.get("linux-x86_64", {}).get("ALL", {}).get("binary")
+        or f"{base_url}/tor-browser-linux-x86_64-{version}.tar.xz",
+        "linux_aarch64": downloads.get("linux-aarch64", {}).get("ALL", {}).get("binary")
+        or f"{base_url}/tor-browser-linux-aarch64-{version}.tar.xz",
+        "win32_x86_64": downloads.get("win64", {}).get("ALL", {}).get("binary")
+        or f"{base_url}/tor-browser-windows-x86_64-portable-{version}.exe",
+        "win32_aarch64": downloads.get("win64", {}).get("ALL", {}).get("binary")
+        or f"{base_url}/tor-browser-windows-x86_64-portable-{version}.exe",
+    }
+    if url_key:
+        return version, {url_key: urls.get(url_key)}
+    return version, urls
 
 
 def get_geckodriver_url(os_name: str, arch: str, version: str) -> str:
@@ -1015,158 +1038,147 @@ def read_existing_region() -> Optional[str]:
     return None
 
 
-def write_config(os_name: str, region: str) -> None:
-    """Write config.toml with settings."""
-
-    # Determine paths based on platform - all platforms now use native mode
+def write_config(os_name: str, region: str, ollama_settings: Optional[dict] = None) -> None:
+    # Write portable project config; machine paths are generated at install time.
+    ollama_settings = ollama_settings or {}
     if os_name == "darwin":
         tbb_path = str(COMPONENTS_DIR / "Tor Browser.app")
         geckodriver_path = str(COMPONENTS_DIR / "geckodriver")
     elif os_name == "linux":
         tbb_path = str(COMPONENTS_DIR / "tor-browser")
         geckodriver_path = str(COMPONENTS_DIR / "geckodriver")
-    else:  # Windows
-        # Use forward slashes to avoid TOML escape sequence issues with backslashes
+    else:
         tbb_path = str(COMPONENTS_DIR / "TorBrowser").replace("\\", "/")
         geckodriver_path = str(COMPONENTS_DIR / "geckodriver.exe").replace("\\", "/")
 
-    config_content = f'''# Tor Browser MCP Server Configuration
-# Generated by installer.py
+    def q(value: str) -> str:
+        return json.dumps(str(value), ensure_ascii=False)
+
+    config_content = f'''# Generated by installer.py. Do not commit this machine-specific file.
 
 [server]
-platform = "{os_name}"
+platform = {q(os_name)}
 mode = "browser"
 
 [search]
-region = "{region}"
+region = {q(region)}
 safesearch = "off"
 max_results_per_query = 5
 max_concurrent_queries = 3
 query_timeout_seconds = 60
 
 [browser]
-tbb_path = "{tbb_path}"
-geckodriver_path = "{geckodriver_path}"
-page_timeout = 10
-overall_timeout = 60
+tbb_path = {q(tbb_path)}
+geckodriver_path = {q(geckodriver_path)}
+page_timeout = 45
+overall_timeout = 100
 max_concurrent_tabs = 5
-# Default wait budget for browser_wait_ready / navigate wait
-wait_timeout_seconds = 30
-# Cap for get_text/get_html/execute_js string results (truncation marker appended)
+headless = true
+wait_timeout_seconds = 60
 max_output_chars = 100000
 
 [tor]
 keepalive_seconds = 120
 data_dir = "tor_data"
-# Maximum time to wait for Tor bootstrap on session startup
 startup_timeout_seconds = 240
 
 [tui]
-# Set to true to run TUI in headless mode (no visible window)
-# Useful for servers or automation environments
 headless = false
-# Log file for headless mode (optional, defaults to stderr)
-# log_file = "tor_tui.log"
-'''
 
-    with open(CONFIG_FILE, "w") as f:
-        f.write(config_content)
+[ollama]
+host = {q(ollama_settings.get("host", OLLAMA_DEFAULT_HOST))}
+model = {q(ollama_settings.get("model", ""))}
+embed_model = {q(ollama_settings.get("embed_model", ""))}
+num_ctx = {int(ollama_settings.get("num_ctx", 32768))}
+num_predict = {int(ollama_settings.get("num_predict", 1200))}
+temperature = {float(ollama_settings.get("temperature", 0.2))}
+
+[bridge]
+default_mode = "onion"
+verbose = false
+'''
+    CONFIG_FILE.write_text(config_content, encoding="utf-8")
 
 
 def create_launcher_scripts(os_name: str) -> None:
-    """Create platform-specific launcher scripts for the TUI."""
+    """Create project-relative launchers for the local research agent and Tor daemon."""
+    def write_windows_batch(path: Path, content: str) -> None:
+        with path.open("w", encoding="utf-8", newline="") as handle:
+            handle.write(content.replace("\r\n", "\n").replace("\n", "\r\n"))
 
-    if os_name == "darwin":
-        # macOS: .command file (double-clickable shell script)
-        launcher_path = SCRIPT_DIR / "Start Onion Session.command"
-        venv_python = VENV_DIR / "bin" / "python"
-        tui_script = SCRIPT_DIR / "tor_tui.py"
-
-        script_content = f'''#!/bin/bash
-# Start Onion Session - Persistent Tor Session TUI
-# Double-click this file to launch the TUI
-
-cd "{SCRIPT_DIR}"
-"{venv_python}" "{tui_script}"
-'''
-        with open(launcher_path, "w") as f:
-            f.write(script_content)
-        os.chmod(launcher_path, 0o755)
-
-        # Headless launcher for macOS
-        headless_launcher_path = SCRIPT_DIR / "Start Onion Session (Headless).command"
-        headless_script_content = f'''#!/bin/bash
-# Start Onion Session (Headless) - Background Tor daemon
-# Double-click this file to launch in headless mode
-
-cd "{SCRIPT_DIR}"
-"{venv_python}" "{tui_script}" --headless
-'''
-        with open(headless_launcher_path, "w") as f:
-            f.write(headless_script_content)
-        os.chmod(headless_launcher_path, 0o755)
-
-    elif os_name == "linux":
-        # Linux: .sh file
-        launcher_path = SCRIPT_DIR / "Start Onion Session.sh"
-        venv_python = VENV_DIR / "bin" / "python"
-        tui_script = SCRIPT_DIR / "tor_tui.py"
-
-        script_content = f'''#!/bin/bash
-# Start Onion Session - Persistent Tor Session TUI
-# Run this script to launch the TUI
-
-cd "{SCRIPT_DIR}"
-"{venv_python}" "{tui_script}"
-'''
-        with open(launcher_path, "w") as f:
-            f.write(script_content)
-        os.chmod(launcher_path, 0o755)
-
-        # Headless launcher for Linux (runs in background with nohup)
-        headless_launcher_path = SCRIPT_DIR / "Start Onion Session (Headless).sh"
-        headless_script_content = f'''#!/bin/bash
-# Start Onion Session (Headless) - Background Tor daemon
-# Run this script to launch in headless mode (background process)
-
-cd "{SCRIPT_DIR}"
-nohup "{venv_python}" "{tui_script}" --headless > /dev/null 2>&1 &
-echo "Started headless Onion session (PID: $!)"
-'''
-        with open(headless_launcher_path, "w") as f:
-            f.write(headless_script_content)
-        os.chmod(headless_launcher_path, 0o755)
-
-    else:  # Windows
-        # Windows: .bat file
-        launcher_path = SCRIPT_DIR / "Start Onion Session.bat"
-        venv_python = VENV_DIR / "Scripts" / "python.exe"
-        tui_script = SCRIPT_DIR / "tor_tui.py"
-
-        script_content = f'''@echo off
-REM Start Onion Session - Persistent Tor Session TUI
-REM Double-click this file to launch the TUI
-
-cd /d "{SCRIPT_DIR}"
-"{venv_python}" "{tui_script}"
-if %ERRORLEVEL% NEQ 0 pause
-'''
-        with open(launcher_path, "w") as f:
-            f.write(script_content)
-
-        # Headless launcher for Windows (runs in background)
-        headless_launcher_path = SCRIPT_DIR / "Start Onion Session (Headless).bat"
-        headless_script_content = f'''@echo off
-REM Start Onion Session (Headless) - Background Tor daemon
-REM Double-click this file to launch in headless mode
-
-cd /d "{SCRIPT_DIR}"
-start /B "" "{venv_python}" "{tui_script}" --headless
-echo Started headless Onion session
-timeout /t 2 >nul
-'''
-        with open(headless_launcher_path, "w") as f:
-            f.write(headless_script_content)
+    if os_name == "win32":
+        agent_path = SCRIPT_DIR / "Start Research Agent.bat"
+        write_windows_batch(agent_path, r"""@echo off
+setlocal
+cd /d "%~dp0"
+if not exist ".venv\Scripts\python.exe" (
+  echo Virtual environment not found. Run install.bat first.
+  pause
+  exit /b 1
+)
+".venv\Scripts\python.exe" bridge.py
+if errorlevel 1 pause
+""")
+        onion_path = SCRIPT_DIR / "Start Onion Session (Headless).bat"
+        write_windows_batch(onion_path, r"""@echo off
+setlocal
+cd /d "%~dp0"
+".venv\Scripts\python.exe" tor_tui.py --headless
+if errorlevel 1 pause
+""")
+        stop_path = SCRIPT_DIR / "Stop Onion Session.bat"
+        write_windows_batch(stop_path, r"""@echo off
+setlocal
+cd /d "%~dp0"
+".venv\Scripts\python.exe" stop_session.py
+pause
+""")
+    elif os_name == "darwin":
+        agent_path = SCRIPT_DIR / "Start Research Agent.command"
+        agent_path.write_text("""#!/bin/bash
+set -e
+cd "$(dirname "$0")"
+if [[ ! -x ".venv/bin/python" ]]; then echo "Run install.sh first."; read -r; exit 1; fi
+".venv/bin/python" bridge.py
+""", encoding="utf-8")
+        onion_path = SCRIPT_DIR / "Start Onion Session (Headless).command"
+        onion_path.write_text("""#!/bin/bash
+cd "$(dirname "$0")"
+".venv/bin/python" tor_tui.py --headless
+""", encoding="utf-8")
+        stop_path = SCRIPT_DIR / "Stop Onion Session.command"
+        stop_path.write_text("""#!/bin/bash
+cd "$(dirname "$0")"
+".venv/bin/python" stop_session.py
+read -r -p "Press Enter to close..."
+""", encoding="utf-8")
+        for path in (agent_path, onion_path, stop_path):
+            os.chmod(path, 0o755)
+    else:
+        agent_path = SCRIPT_DIR / "Start Research Agent.sh"
+        agent_path.write_text("""#!/usr/bin/env bash
+set -euo pipefail
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+cd "$SCRIPT_DIR"
+if [[ ! -x ".venv/bin/python" ]]; then echo "Run ./install.sh first."; exit 1; fi
+exec ".venv/bin/python" bridge.py
+""", encoding="utf-8")
+        onion_path = SCRIPT_DIR / "Start Onion Session (Headless).sh"
+        onion_path.write_text("""#!/usr/bin/env bash
+set -euo pipefail
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+cd "$SCRIPT_DIR"
+exec ".venv/bin/python" tor_tui.py --headless
+""", encoding="utf-8")
+        stop_path = SCRIPT_DIR / "Stop Onion Session.sh"
+        stop_path.write_text("""#!/usr/bin/env bash
+set -euo pipefail
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+cd "$SCRIPT_DIR"
+".venv/bin/python" stop_session.py
+""", encoding="utf-8")
+        for path in (agent_path, onion_path, stop_path):
+            os.chmod(path, 0o755)
 
 
 def print_mcp_json(os_name: str) -> None:
@@ -1207,6 +1219,224 @@ def print_mcp_json(os_name: str) -> None:
         print("Add this to your mcp.json in LM Studio, Ollama, or other LLM client:")
         print()
         print(json_str)
+
+
+
+# ===========================================================================
+# Ollama detection and setup
+# ===========================================================================
+
+OLLAMA_DEFAULT_HOST = "http://127.0.0.1:11434"
+OLLAMA_DOWNLOAD_PAGE = "https://ollama.com/download"
+
+
+def find_ollama_executable() -> Optional[str]:
+    """Find Ollama CLI from PATH and common official install locations."""
+    found = shutil.which("ollama")
+    if found:
+        return found
+
+    candidates = []
+    if sys.platform == "win32":
+        local = os.environ.get("LOCALAPPDATA")
+        if local:
+            candidates.append(Path(local) / "Programs" / "Ollama" / "ollama.exe")
+        program_files = os.environ.get("PROGRAMFILES")
+        if program_files:
+            candidates.append(Path(program_files) / "Ollama" / "ollama.exe")
+    elif sys.platform == "darwin":
+        candidates.extend([
+            Path("/Applications/Ollama.app/Contents/Resources/ollama"),
+            Path("/usr/local/bin/ollama"),
+            Path("/opt/homebrew/bin/ollama"),
+        ])
+    else:
+        candidates.extend([Path("/usr/local/bin/ollama"), Path("/usr/bin/ollama"), Path.home() / ".local/bin/ollama"])
+
+    for candidate in candidates:
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
+def ollama_api_get(host: str, endpoint: str = "/api/tags", timeout: float = 4.0) -> Optional[dict]:
+    """Read an Ollama local API endpoint. Return None if the server is offline."""
+    url = host.rstrip("/") + endpoint
+    request = urllib.request.Request(url, headers={"User-Agent": "tor-browser-mcp-installer"})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return json.loads(response.read().decode("utf-8"))
+    except Exception:
+        return None
+
+
+def wait_for_ollama(host: str, timeout: float = 20.0) -> Optional[dict]:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        result = ollama_api_get(host)
+        if result is not None:
+            return result
+        time.sleep(1)
+    return None
+
+
+def _start_ollama_server(executable: str) -> None:
+    """Try to start the local Ollama API without opening a terminal window."""
+    kwargs = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    if sys.platform == "win32":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    else:
+        kwargs["start_new_session"] = True
+    subprocess.Popen([executable, "serve"], **kwargs)
+
+
+def _read_previous_ollama_config() -> dict:
+    if not CONFIG_FILE.is_file():
+        return {}
+    try:
+        with CONFIG_FILE.open("rb") as handle:
+            return tomllib.load(handle).get("ollama", {})
+    except Exception:
+        return {}
+
+
+def install_ollama(os_name: str) -> bool:
+    """Offer platform-specific official Ollama installation; never install silently."""
+    print("\nOllama was not detected. The agent needs a running Ollama service and one chat model.")
+    print(f"Official download page: {OLLAMA_DOWNLOAD_PAGE}")
+    if not sys.stdin.isatty():
+        print("Run the official installer manually, then run installer.py again.")
+        return False
+    answer = input("Try to install Ollama now? [y/N]: ").strip().lower()
+    if answer not in ("y", "yes"):
+        return False
+
+    try:
+        if os_name == "linux":
+            request = urllib.request.Request("https://ollama.com/install.sh", headers={"User-Agent": "tor-browser-mcp-installer"})
+            with urllib.request.urlopen(request, timeout=30) as response:
+                script = response.read()
+            with tempfile.NamedTemporaryFile(prefix="ollama-install-", suffix=".sh", delete=False) as handle:
+                handle.write(script)
+                script_path = Path(handle.name)
+            try:
+                if hasattr(os, "geteuid") and os.geteuid() == 0:
+                    command = ["sh", str(script_path)]
+                elif shutil.which("sudo"):
+                    command = ["sudo", "sh", str(script_path)]
+                else:
+                    print("sudo was not found. Install Ollama using the official instructions: https://docs.ollama.com/linux")
+                    return False
+                subprocess.run(command, check=True)
+            finally:
+                script_path.unlink(missing_ok=True)
+        elif os_name == "win32":
+            powershell = shutil.which("pwsh") or shutil.which("powershell")
+            if not powershell:
+                print("PowerShell was not found. Download Ollama from https://ollama.com/download")
+                return False
+            command = 'irm "https://ollama.com/install.ps1" | iex'
+            subprocess.run([powershell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command], check=True)
+        else:
+            downloads = SCRIPT_DIR / ".downloads"
+            downloads.mkdir(exist_ok=True)
+            dmg_path = downloads / "Ollama.dmg"
+            download_file("https://ollama.com/download/Ollama.dmg", dmg_path, "Ollama for macOS")
+            subprocess.run(["open", str(dmg_path)], check=True)
+            print("Install Ollama.app from the opened disk image, launch it, then return here.")
+            input("Press Enter after Ollama is installed and running...")
+        return True
+    except Exception as exc:
+        print(f"Ollama installation did not complete: {exc}")
+        print(f"Install manually from {OLLAMA_DOWNLOAD_PAGE}, then rerun installer.py.")
+        return False
+
+
+def configure_ollama(os_name: str) -> dict:
+    """Detect Ollama, let the user select an installed model or pull a new one."""
+    previous = _read_previous_ollama_config()
+    host = str(previous.get("host") or OLLAMA_DEFAULT_HOST).strip().rstrip("/")
+    executable = find_ollama_executable()
+    tags = ollama_api_get(host)
+
+    if tags is None and executable is None:
+        if install_ollama(os_name):
+            executable = find_ollama_executable()
+            tags = ollama_api_get(host)
+
+    if tags is None and executable:
+        print("\nOllama CLI found; attempting to start its local service...")
+        try:
+            _start_ollama_server(executable)
+            tags = wait_for_ollama(host, timeout=25)
+        except Exception as exc:
+            print(f"Could not start Ollama automatically: {exc}")
+
+    models = []
+    if isinstance(tags, dict):
+        models = sorted({str(item.get("name") or item.get("model") or "").strip() for item in tags.get("models", []) if isinstance(item, dict) and (item.get("name") or item.get("model"))})
+
+    if tags is None:
+        print("\nOllama is not reachable yet. The rest of the MCP installation can continue.")
+        print("After installing/starting Ollama, run `ollama pull <model>` and rerun installer.py to select it.")
+        return {"host": host, "model": str(previous.get("model") or ""), "embed_model": str(previous.get("embed_model") or ""), "num_ctx": int(previous.get("num_ctx", 32768)), "num_predict": int(previous.get("num_predict", 1200)), "temperature": float(previous.get("temperature", 0.2))}
+
+    print("\nOllama API is available.")
+    if models:
+        print("Installed models:")
+        for index, name in enumerate(models, 1):
+            print(f"  {index}. {name}")
+        print("  n. Download another model")
+        old_model = str(previous.get("model") or "")
+        default_index = models.index(old_model) + 1 if old_model in models else 1
+        if sys.stdin.isatty():
+            choice = input(f"Select the chat model [{default_index}]: ").strip().lower()
+        else:
+            choice = ""
+        if not choice:
+            model = models[default_index - 1]
+        elif choice in ("n", "new", "download"):
+            model = input("Ollama model tag to download (e.g. qwen2.5-coder:3b): ").strip() if sys.stdin.isatty() else ""
+        else:
+            try:
+                model = models[int(choice) - 1]
+            except (ValueError, IndexError):
+                print("Invalid selection; keeping the default installed model.")
+                model = models[default_index - 1]
+    else:
+        print("No models are installed in Ollama yet.")
+        model = input("Model tag to download (e.g. qwen2.5-coder:3b), or Enter to skip: ").strip() if sys.stdin.isatty() else ""
+
+    if model and model not in models:
+        if executable:
+            print(f"\nDownloading Ollama model: {model}")
+            try:
+                subprocess.run([executable, "pull", model], check=True)
+            except Exception as exc:
+                print(f"Model download failed: {exc}")
+                model = str(previous.get("model") or "")
+        else:
+            print("Ollama CLI was not found, so the model cannot be downloaded by this installer.")
+            model = ""
+
+    if model and models and model not in models:
+        updated = ollama_api_get(host)
+        known = {str(item.get("name") or item.get("model") or "") for item in (updated or {}).get("models", []) if isinstance(item, dict)}
+        if model not in known:
+            print("Selected model is not present in Ollama; leaving the model setting empty.")
+            model = ""
+
+    if not model:
+        print("No model selected. The Tor Browser MCP server will still be installed, but Start Research Agent will need a model configured.")
+
+    return {
+        "host": host,
+        "model": model,
+        "embed_model": str(previous.get("embed_model") or ""),
+        "num_ctx": int(previous.get("num_ctx", 32768)),
+        "num_predict": int(previous.get("num_predict", 1200)),
+        "temperature": float(previous.get("temperature", 0.2)),
+    }
 
 
 # ===========================================================================
@@ -1311,7 +1541,7 @@ def main() -> int:
             # Fetch Tor Browser version (unless tor browser already cached)
             if not skip_tor:
                 def _phase1_tb_version() -> tuple[str, dict]:
-                    return fetch_latest_tor_browser_version()
+                    return fetch_latest_tor_browser_version(os_name, arch)
 
                 futures[pool.submit(_phase1_tb_version)] = "tb_version"
 
@@ -1421,8 +1651,11 @@ def main() -> int:
             display.finish()
             region = prompt_region()
 
+        # Configure the local Ollama integration (optional for MCP-only usage).
+        ollama_settings = configure_ollama(os_name)
+
         # Write config
-        write_config(os_name, region)
+        write_config(os_name, region, ollama_settings)
         display.update("config", ProgressDisplay.COMPLETE)
 
         # Create launcher scripts

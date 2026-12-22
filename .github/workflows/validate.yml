@@ -1,0 +1,37 @@
+name: Validate source
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  syntax:
+    name: Python ${{ matrix.python-version }} / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python-version: ['3.11', '3.12', '3.13']
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Compile Python source
+        run: python -m compileall -q .
+
+      - name: Run search-quality unit tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Validate example configuration
+        run: python -c "import pathlib,tomllib; tomllib.loads(pathlib.Path('config.example.toml').read_text(encoding='utf-8'))"
+
+      - name: Check shell syntax
+        if: runner.os != 'Windows'
+        run: bash -n install.sh run-agent.sh run-agent.command

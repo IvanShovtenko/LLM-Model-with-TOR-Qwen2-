@@ -1740,7 +1740,7 @@ class TorSession:
                 tor_cfg=USE_STEM,
                 tbb_logfile_path=tbb_logfile_path,
                 tor_data_dir=str(tor_data_dir.resolve()),
-                headless=(self._mode != "browser"),
+                headless=(self._mode != "browser") or bool(config.get("browser", {}).get("headless", False)),
                 options=options,
                 tbb_profile_path=self._tbb_profile_path,
                 socks_port=self._tor_socks_port,  # Use the actual port Tor is running on
@@ -2190,7 +2190,7 @@ class TorSession:
             "mode": self._mode,
             "tor_running": self.is_running(),
             "browser_ready": self.is_browser_ready(),
-            "headless": self._mode != "browser",
+            "headless": (self._mode != "browser") or bool(load_config().get("browser", {}).get("headless", False)),
             "current_url": current_url,
             "title": title,
             "window_count": window_count,
@@ -2834,7 +2834,6 @@ class TorSession:
                                 query,
                                 region=region,
                                 safesearch=safesearch,
-                                backend="duckduckgo",
                                 max_results=max_results_per_query,
                             )
                         )

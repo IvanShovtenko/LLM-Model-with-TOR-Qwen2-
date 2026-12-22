@@ -1,34 +1,39 @@
-# ---- Python ----
+# Python
 __pycache__/
 *.py[cod]
 .venv/
 
-# ---- Installer-generated / per-machine artifacts ----
-# (downloaded Tor Browser + geckodriver, tor state, machine-specific config,
-#  live daemon PID/socket port — none belong in the repo)
-components/
-tor_data/
+# Machine-specific installation and runtime state
 config.toml
+components/
+models/
+*.gguf
+tor_data/
 .onion-session.json
-Start Onion Session.command
-Start Onion Session (Headless).command
-Start Onion Session.sh
-Start Onion Session (Headless).sh
-Start Onion Session.bat
-Start Onion Session (Headless).bat
-
-# ---- Logs & local media ----
+.downloads/
 *.log
 nohup.out
-video/
 
-# ---- Local agent config (may contain API keys) ----
+# Generated launchers (generated for the current OS)
+Start Research Agent.bat
+Start Research Agent.sh
+Start Research Agent.command
+Start Onion Session*.bat
+Start Onion Session*.sh
+Start Onion Session*.command
+Stop Onion Session.bat
+Stop Onion Session.sh
+Stop Onion Session.command
+
+# OS/editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Secrets and local tool configs
+.env
+.env.*
 opencode.json
 opencode.jsonc
 .opencode/
-
-# ---- OS noise ----
-.DS_Store
-Thumbs.db
-
-.playwright-mcp/

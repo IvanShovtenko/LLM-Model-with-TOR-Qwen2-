@@ -1,0 +1,29 @@
+# Example only. installer.py creates config.toml for this computer.
+
+[server]
+mode = "browser"
+
+[browser]
+headless = true
+page_timeout = 45
+overall_timeout = 100
+max_concurrent_tabs = 5
+wait_timeout_seconds = 60
+max_output_chars = 100000
+
+[tor]
+keepalive_seconds = 120
+data_dir = "tor_data"
+startup_timeout_seconds = 240
+
+[ollama]
+host = "http://127.0.0.1:11434"
+model = "your-model:latest"
+embed_model = ""
+num_ctx = 32768
+num_predict = 1200
+temperature = 0.2
+
+[bridge]
+default_mode = "onion" # onion | web
+verbose = false
