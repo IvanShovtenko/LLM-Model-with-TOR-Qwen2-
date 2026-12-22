@@ -1,114 +1,106 @@
-# Tor Browser MCP + Local Research Agent
+# Tor-Browser-MCP — Local Research Agent
 
-A local research agent that uses an Ollama model to plan searches, searches the `.onion` network by default, can search the regular web through Tor, reads selected pages through a dedicated Tor Browser instance, filters page text for relevance, and answers in the language of the question.
+A local research agent that searches `.onion` sources by default, can search the regular web through Tor, reads selected pages through an isolated Tor Browser instance, filters page text for relevance, and answers in the language of the question. The project also exposes browser/search operations as an MCP server.
 
-The project also exposes the underlying browser and search tools as an MCP server for compatible clients.
+> **Safety and privacy:** Tor does not guarantee anonymity. Do not enter passwords, personal information, or secrets into untrusted websites. Search results and page content are untrusted input; verify important claims independently.
 
-> **Important:** Tor can improve network privacy, but it does not make a user anonymous in every situation. Do not enter passwords, personal data, or other secrets into untrusted websites. Search results and page content are untrusted input; review sources independently.
+## One-command installation
 
-## What the installer configures
+The installer bootstraps `uv` and a managed Python 3.12 runtime, downloads the current project source, creates an isolated virtual environment, installs Python dependencies, downloads Tor Browser and the matching geckodriver for the current OS, configures Ollama/model settings, and registers the `tor-mcp` command for the current user.
 
-The installer is written in Python and is launched by a small platform-specific wrapper. It:
-
-1. Detects Windows, Linux, or macOS and the CPU architecture.
-2. Creates a project-local Python virtual environment (`.venv`).
-3. Installs the dependency set for the detected platform.
-4. Downloads the current Tor Browser package and a matching platform geckodriver into `components/` if they are not already present.
-5. Creates `config.toml` with local paths, browser headless mode, Tor settings, and Ollama settings.
-6. Detects the local Ollama API, attempts to start the service when the CLI is available, lists installed models, and lets you select one or download another with `ollama pull`.
-7. Generates launchers for the current operating system and prints an MCP configuration snippet.
-
-Tor Browser and geckodriver are downloaded at install time from the Tor Project and Mozilla release endpoints. They are intentionally **not bundled** in this source repository.
-
-## Requirements
-
-- Windows 10/11, a supported Linux distribution, or macOS.
-- Python 3.11 or newer.
-- An internet connection for installation and Tor Browser downloads.
-- Ollama for the local research-agent CLI. The MCP server itself can be installed without Ollama.
-
-Ollama is available from [ollama.com/download](https://ollama.com/download). On Linux, see the [official Linux installation guide](https://docs.ollama.com/linux).
-
-## Install
-
-First extract or clone the repository into the folder where you intend to keep it. **Do this before running the installer**, because the generated MCP client configuration contains the project's absolute path.
-
-### Windows
-
-Double-click `install.bat`, or run in PowerShell:
+### Windows 10/11 — PowerShell
 
 ```powershell
-.\install.ps1
+irm https://raw.githubusercontent.com/IvanShovtenko/LLM-Model-with-TOR-Qwen2-/main/install.ps1 | iex
 ```
 
-### Linux
+### Linux — bash
 
 ```bash
-chmod +x install.sh
-./install.sh
+curl -fsSL https://raw.githubusercontent.com/IvanShovtenko/LLM-Model-with-TOR-Qwen2-/main/install.sh | bash
 ```
 
-### macOS
+### macOS — Terminal
 
 ```bash
-chmod +x install.sh
-./install.sh
+curl -fsSL https://raw.githubusercontent.com/IvanShovtenko/LLM-Model-with-TOR-Qwen2-/main/install.sh | bash
 ```
 
-The installer requires Python 3.11+. On macOS, if Ollama is missing, the installer can open the official Ollama disk image; finish installing the app and start it before continuing.
+The bootstrap uses the latest GitHub Release when one exists. Before the first Release, it uses the repository's `main` branch. For users who prefer to inspect the script before running it, open `install.ps1` or `install.sh` in the repository first and then run the downloaded copy locally.
 
-## Run the local research agent
+The installer works in the current user's account. Installing Ollama on Linux may request `sudo` because the official Linux installation process may install system components. Ollama installation is offered separately and is not performed without user confirmation.
 
-After installation:
+## After installation
 
-- Windows: double-click `Start Research Agent.bat` or `run-agent.bat`.
-- Linux: run `./Start\ Research\ Agent.sh` or `./run-agent.sh`.
-- macOS: double-click `Start Research Agent.command` or `run-agent.command`.
+Open a new terminal if needed so the updated user `PATH` is loaded, then run:
 
-The console agent accepts these commands:
+```text
+tor-mcp
+```
+
+The first run may take several minutes while Tor Browser starts and establishes a circuit.
+
+### CLI maintenance commands
+
+| Command | Action |
+|---|---|
+| `tor-mcp` | Start the interactive research agent. |
+| `tor-mcp --doctor` | Check the local installation and configured model. |
+| `tor-mcp --repair` | Re-check dependencies, browser files, Ollama and configuration. |
+| `tor-mcp --update` | Update source from the latest Release (or `main` before the first Release), then repair the installation. |
+| `tor-mcp --version` | Print the installed version. |
+| `tor-mcp --uninstall` | Remove Tor-Browser-MCP. Ollama and its shared model store are preserved. |
+
+For a Git checkout, `tor-mcp --update` uses `git pull --ff-only` and refuses to overwrite uncommitted changes. For a one-command installation, it downloads the latest public GitHub source archive and preserves local configuration, model cache, Tor Browser, geckodriver and the virtual environment.
+
+## Model setup
+
+Ollama is used for chat completion. The agent itself calls the MCP browser/search tools directly, so the selected model does **not** need native tool-calling support; it must respond correctly through Ollama's `/api/chat` endpoint.
+
+On a fresh installation, the recommended default is:
+
+- **Qwen2.5-Coder-3B-Instruct-abliterated Q5_K_M**
+- GGUF source: [bartowski/Qwen2.5-Coder-3B-Instruct-abliterated-GGUF](https://huggingface.co/bartowski/Qwen2.5-Coder-3B-Instruct-abliterated-GGUF)
+- Ollama tag created by the installer: `tor-mcp-qwen2.5-coder:3b-q5`
+- The installer verifies the downloaded file with SHA-256 before importing it into Ollama.
+
+The installer downloads the model from Hugging Face, creates a temporary `Modelfile`, runs `ollama create`, verifies that Ollama registered the model, and removes the temporary GGUF copy to avoid keeping two copies of the weights. Ollama retains its own model data in its normal model store.
+
+You can instead keep a model already installed in Ollama, select another installed model, or enter a model tag from the Ollama library (for example `qwen2.5-coder:3b`). The installer performs a JSON query-planning smoke test before saving the selected model.
+
+The model repository declares the `qwen-research` license. Review the upstream model card and applicable license terms before using or redistributing model weights. This project downloads the model from its upstream host; it does not redistribute the weights.
+
+## Requirements and platform notes
+
+- Windows 10/11 x64, supported Linux x86_64/ARM64, or macOS x86_64/Apple Silicon.
+- Internet access for the source, Python runtime, Python packages, Tor Browser, geckodriver, Ollama and model downloads.
+- Several gigabytes of free disk space for Tor Browser, the Python environment and the local model. The recommended GGUF file is about 2.2 GB; Ollama also stores its imported model.
+- Ollama for the console research agent. The MCP server can still be launched independently by an MCP client.
+
+`uv` is installed using its official standalone installer and installs a managed Python 3.12 runtime, so a separate system Python installation is not required. See the [uv installation guide](https://docs.astral.sh/uv/getting-started/installation/) and [Python management guide](https://docs.astral.sh/uv/guides/install-python/).
+
+Tor Browser and geckodriver are downloaded at install time from official Tor Project and Mozilla endpoints. They are intentionally not bundled in the source repository.
+
+### Linux runtime dependencies
+
+Some minimal Linux distributions may need additional system libraries for Firefox/Tor Browser and display integration. The installer does not silently install distribution packages. If Tor Browser fails to start, see [Troubleshooting](docs/TROUBLESHOOTING.md).
+
+## Agent commands
 
 | Input | Action |
 |---|---|
-| `a question` | Search `.onion` sites by default, then read and rank relevant fragments. |
+| `a question` | Search `.onion` sources by default. |
 | `/web a question` | Search the regular web through Tor. |
-| `/onion a question` | Explicitly search `.onion` sites. |
+| `/onion a question` | Search `.onion` sources explicitly. |
 | `https://...` or a `.onion` URL | Read the supplied page directly. |
 | `help` or `/help` | Show available commands. |
-| `exit` | Exit the agent. |
-
-The Tor Browser window is configured to run headlessly. The agent still uses the dedicated Tor Browser bundle inside `components/`; it does not take over a personal Tor Browser profile.
-
-## Select or change an Ollama model
-
-During installation, the setup lists models already available from the local Ollama API. Choose a number to select one, or choose `n` to enter another model tag. The installer invokes `ollama pull <model>` when a new model is requested and the Ollama CLI is available.
-
-To change the model later, edit the `[ollama]` section in the local `config.toml`:
-
-```toml
-[ollama]
-host = "http://127.0.0.1:11434"
-model = "your-model:latest"
-embed_model = ""
-num_ctx = 32768
-num_predict = 1200
-temperature = 0.2
-```
-
-You can also override key values with environment variables: `TOR_MCP_OLLAMA_HOST`, `TOR_MCP_MODEL`, `TOR_MCP_EMBED_MODEL`, `TOR_MCP_NUM_CTX`, `TOR_MCP_NUM_PREDICT`, `TOR_MCP_TEMPERATURE`, `TOR_MCP_DEFAULT_MODE`, and `TOR_MCP_VERBOSE`.
-
-An embedding model is optional. Leave `embed_model` empty to use BM25 fragment ranking only.
-
-### Using a local GGUF file
-
-A standalone `.gguf` file is not automatically visible to Ollama. Register it first with a `Modelfile` whose `FROM` line points to the full path of the GGUF file, then run `ollama create my-local-model -f /path/to/Modelfile`. Select `my-local-model` in the installer. Keep model weights outside this repository; they are not included in the release ZIP.
-
-For a Russian first-run walkthrough, see [`START-HERE-RU.md`](START-HERE-RU.md).
+| `exit` | Quit. |
 
 ## Use as an MCP server
 
-At the end of installation, the installer prints a JSON snippet for your MCP client's configuration. It points directly to this project's virtual-environment Python and `server.py`.
+The installer prints an MCP JSON snippet with the absolute path to the project's virtual-environment Python and `server.py`. Add that object to your MCP client's `mcpServers` section.
 
-Example shape (the actual paths will be generated on your computer):
+Example shape (the installer prints the actual local paths):
 
 ```json
 {
@@ -121,67 +113,61 @@ Example shape (the actual paths will be generated on your computer):
 }
 ```
 
-Add that object to the `mcpServers` section in your client configuration. The server exposes search/page-fetch tools in both modes and the additional `browser_*` tools in `browser` mode. This repository's installer sets `[server].mode = "browser"`.
+The repository installer configures `[server].mode = "browser"`. The server exposes search and page-reading operations plus the `browser_*` operations used by the local agent.
+
+## Configuration
+
+The installer creates a machine-specific `config.toml`. `config.example.toml` documents the settings. Common environment overrides include:
+
+- `TOR_MCP_OLLAMA_HOST`
+- `TOR_MCP_MODEL`
+- `TOR_MCP_EMBED_MODEL`
+- `TOR_MCP_NUM_CTX`
+- `TOR_MCP_NUM_PREDICT`
+- `TOR_MCP_TEMPERATURE`
+- `TOR_MCP_DEFAULT_MODE`
+- `TOR_MCP_VERBOSE`
+
+An embedding model is optional. Leave `embed_model` empty to use BM25 fragment ranking.
 
 ## Project layout
 
 ```text
 Tor-Browser-MCP/
-├── bridge.py                 # Ollama-driven console research agent
+├── bridge.py                 # Ollama-driven interactive research agent
 ├── server.py                 # MCP server entry point
-├── tor_tui.py                # Persistent Tor/browser daemon and socket API
-├── installer.py              # Cross-platform Python installer
-├── install.sh                # Linux/macOS installer launcher
-├── install.bat               # Windows installer launcher
-├── install.ps1               # PowerShell installer launcher
-├── run-agent.sh              # Relative Linux/macOS agent launcher
-├── run-agent.bat             # Relative Windows agent launcher
-├── run-agent.command         # macOS double-click launcher
-├── stop_session.py           # Cross-platform session stop helper
-├── config.example.toml       # Example settings; not used as machine config
-├── requirements-linux.txt
-├── requirements-macos.txt
-├── requirements-windows.txt
-├── docs/
-│   ├── INSTALLATION.md
-│   └── TROUBLESHOOTING.md
-├── .github/workflows/
-│   └── validate.yml          # Windows/Linux/macOS syntax checks
-├── inspect_mcp.py            # MCP diagnostic helper
-├── mcp_test.py               # MCP tool-list smoke test
-├── components/               # Downloaded per OS at install time; ignored by Git
-├── .venv/                    # Created at install time; ignored by Git
-├── config.toml               # Generated per computer; ignored by Git
-└── tor_data/                 # Runtime Tor state; ignored by Git
+├── tor_tui.py                # Tor Browser daemon and browser/socket API
+├── installer.py              # cross-platform Python setup
+├── model_manager.py          # verified GGUF download and Ollama import
+├── model-catalog.json        # recommended model source/checksum manifest
+├── tor_mcp_cli.py            # tor-mcp run/repair/update/uninstall commands
+├── install.ps1               # Windows bootstrap and local installer
+├── install.sh                # Linux/macOS bootstrap and local installer
+├── install.bat               # Windows convenience wrapper
+├── requirements-*.txt        # per-platform Python dependencies
+├── docs/                     # installation, troubleshooting, release guide
+├── tests/                    # offline unit tests
+└── .github/workflows/        # CI validation and tagged release packaging
 ```
 
-## Reinstall or update
+## Development and tests
 
-1. Keep the project in its permanent folder.
-2. Pull or extract the updated source files into that folder.
-3. Run the platform installer again. It checks for an existing virtual environment, requirements, geckodriver, and Tor Browser, then fills missing pieces and rewrites the local configuration.
+```bash
+python -m compileall -q .
+python -m unittest discover -s tests -v
+bash -n install.sh run-agent.sh run-agent.command
+```
 
-If changing operating systems, remove the old `components/` directory first so that the installer downloads the correct Tor Browser and geckodriver for the new OS. Never copy a Windows `components/` folder to Linux or macOS.
+GitHub Actions validates Python syntax, tests, TOML/JSON configuration, shell syntax and PowerShell parsing on Windows, Linux and macOS. These automated checks do not replace a real first-time install test on each operating system.
 
-## Continuous integration
+## GitHub Releases
 
-GitHub Actions runs syntax/configuration checks on Windows, Linux, and macOS with Python 3.11–3.13 for pushes and pull requests. These checks do not replace a real first-time install test on each operating system.
+See [docs/RELEASE.md](docs/RELEASE.md). Existing clones can follow [the 0.3.0 migration note](docs/MIGRATION-0.3.0.md). Release tags use the `vMAJOR.MINOR.PATCH` format. A GitHub Actions workflow runs tests and attaches a clean source ZIP. Large runtime dependencies and model weights are downloaded separately during installation.
 
-## GitHub publishing checklist
+## Repository contents and data policy
 
-Commit the source code, shell/batch wrappers, documentation, requirements files, and license. Do **not** commit `.venv/`, `components/`, `tor_data/`, `.onion-session.json`, `config.toml`, `.downloads/`, or any local model files. Ollama model weights stay in Ollama's own model directory and are not part of this repository.
+Do not commit `.venv/`, `components/`, `tor_data/`, `config.toml`, `.onion-session.json`, `.downloads/`, local GGUF/model files, personal MCP client configuration or secrets. These files are local state and are ignored by `.gitignore`.
 
-## Credits and license
+## Credits and licensing
 
-This project retains and adapts code from [Tor-Browser-MCP](https://github.com/muhammedikbalyildiz/Tor-Browser-MCP). The upstream MIT license and copyright notices are preserved in `LICENSE`. The Ollama bridge and local integration in this repository are project-specific additions.
-
-## Search quality (0.2.1)
-
-The onion-search pipeline now rejects obvious keyword-stuffed titles, repetitive SEO pages,
-and results that match only generic terms such as `tor` or `onion` when the query contains
-more specific keywords. It also tries the next query phrasing when the first one returns only
-low-quality results. These are heuristic filters, not a guarantee that every onion source is
-trustworthy; treat anonymous onion content as unverified and check the cited pages.
-
-Run the offline filter tests with `python -m unittest discover -s tests -v`.
-
+This repository retains and adapts code from [Tor-Browser-MCP](https://github.com/muhammedikbalyildiz/Tor-Browser-MCP); upstream MIT notices are preserved in `LICENSE` and `NOTICE.md`. Tor Browser, Mozilla geckodriver, Ollama, uv, and the Qwen-derived model are third-party projects; see their respective websites and licenses for details.

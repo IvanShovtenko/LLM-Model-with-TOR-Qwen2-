@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "recommended": {
+    "display_name": "Qwen2.5 Coder 3B Instruct — Q5_K_M (abliterated)",
+    "ollama_tag": "tor-mcp-qwen2.5-coder:3b-q5",
+    "repository": "bartowski/Qwen2.5-Coder-3B-Instruct-abliterated-GGUF",
+    "filename": "Qwen2.5-Coder-3B-Instruct-abliterated-Q5_K_M.gguf",
+    "url": "https://huggingface.co/bartowski/Qwen2.5-Coder-3B-Instruct-abliterated-GGUF/resolve/main/Qwen2.5-Coder-3B-Instruct-abliterated-Q5_K_M.gguf",
+    "sha256": "d30cd85c9d20d40ae5252a6da05c00d6639369ad66228495ef62be769f03c77c",
+    "size_bytes": 2224815623,
+    "license": "qwen-research",
+    "license_url": "https://huggingface.co/bartowski/Qwen2.5-Coder-3B-Instruct-abliterated-GGUF"
+  }
+}

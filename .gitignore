@@ -2,12 +2,14 @@
 __pycache__/
 *.py[cod]
 .venv/
+.pytest_cache/
 
 # Machine-specific installation and runtime state
 config.toml
 components/
 models/
 *.gguf
+*.gguf.part
 tor_data/
 .onion-session.json
 .downloads/

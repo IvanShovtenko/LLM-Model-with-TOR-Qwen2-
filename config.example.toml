@@ -18,7 +18,8 @@ startup_timeout_seconds = 240
 
 [ollama]
 host = "http://127.0.0.1:11434"
-model = "your-model:latest"
+# Default tag created from the recommended Hugging Face GGUF by the installer.
+model = "tor-mcp-qwen2.5-coder:3b-q5"
 embed_model = ""
 num_ctx = 32768
 num_predict = 1200

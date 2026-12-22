@@ -1,0 +1,60 @@
+name: Publish GitHub Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out tagged source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Validate source and tests
+        run: |
+          python -m compileall -q .
+          python -m unittest discover -s tests -v
+          python -c "import json,pathlib,tomllib; tomllib.loads(pathlib.Path('config.example.toml').read_text()); json.loads(pathlib.Path('model-catalog.json').read_text())"
+          bash -n install.sh run-agent.sh run-agent.command
+
+      - name: Verify release version
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          TAG_VERSION="${RELEASE_TAG#v}"
+          FILE_VERSION="$(tr -d '\r\n' < VERSION)"
+          if [ "$TAG_VERSION" != "$FILE_VERSION" ]; then
+            echo "Tag $RELEASE_TAG does not match VERSION $FILE_VERSION" >&2
+            exit 1
+          fi
+
+      - name: Build clean source archive
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          ASSET="Tor-Browser-MCP-${RELEASE_TAG}-source.zip"
+          git archive --format=zip --prefix="Tor-Browser-MCP-${RELEASE_TAG}/" HEAD -o "$ASSET"
+          sha256sum "$ASSET" | awk '{print $1 "  " $2}' > "$ASSET.sha256"
+          echo "ASSET=$ASSET" >> "$GITHUB_ENV"
+          echo "ASSET_CHECKSUM=$ASSET.sha256" >> "$GITHUB_ENV"
+
+      - name: Create GitHub Release and attach source ZIP
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            ${{ env.ASSET }}
+            ${{ env.ASSET_CHECKSUM }}
+          fail_on_unmatched_files: true

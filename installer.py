@@ -11,6 +11,7 @@ import json
 import os
 import platform
 import shutil
+import shlex
 import ssl
 import subprocess
 import sys
@@ -24,6 +25,12 @@ import urllib.request
 import zipfile
 from pathlib import Path
 from typing import Callable, Optional
+
+from model_manager import (
+    MODEL_OLLAMA_TAG,
+    create_ollama_model,
+    download_recommended_model,
+)
 
 # ===========================================================================
 # Constants
@@ -1181,6 +1188,104 @@ cd "$SCRIPT_DIR"
             os.chmod(path, 0o755)
 
 
+
+def _append_path_to_shell_profiles(bin_dir: Path, os_name: str) -> list[Path]:
+    """Make ~/.local/bin available in future interactive/login shells."""
+    shell = Path(os.environ.get("SHELL", "/bin/sh")).name.lower()
+    if "fish" in shell:
+        candidates = [Path.home() / ".config" / "fish" / "config.fish"]
+    elif os_name == "darwin":
+        candidates = [Path.home() / ".zprofile", Path.home() / ".bash_profile"]
+    elif "zsh" in shell:
+        candidates = [Path.home() / ".zshrc", Path.home() / ".zprofile"]
+    else:
+        candidates = [Path.home() / ".profile", Path.home() / ".bashrc"]
+
+    updated: list[Path] = []
+    path_line = 'fish_add_path "$HOME/.local/bin"' if "fish" in shell else 'export PATH="$HOME/.local/bin:$PATH"'
+    for profile in candidates:
+        try:
+            existing = profile.read_text(encoding="utf-8") if profile.exists() else ""
+            if path_line not in existing:
+                profile.parent.mkdir(parents=True, exist_ok=True)
+                with profile.open("a", encoding="utf-8") as handle:
+                    if existing and not existing.endswith("\n"):
+                        handle.write("\n")
+                    handle.write("\n# Added by Tor-Browser-MCP installer\n")
+                    handle.write(path_line + "\n")
+                updated.append(profile)
+        except OSError as exc:
+            print(f"Could not update shell profile {profile}: {exc}")
+    return updated
+
+
+def register_cli_command() -> Path:
+    """Install the global `tor-mcp` command for the current user."""
+    if sys.platform == "win32":
+        local_app_data = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
+        bin_dir = local_app_data / "Programs" / "Tor-Browser-MCP" / "bin"
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        # Use the bootstrap interpreter (managed by uv), not .venv, so the
+        # maintenance command remains usable even if the venv is damaged.
+        bootstrap_python = Path(sys.executable)
+        cli_script = SCRIPT_DIR / "tor_mcp_cli.py"
+        launcher = bin_dir / "tor-mcp.cmd"
+        content = (
+            "@echo off\r\n"
+            f'"{bootstrap_python}" "{cli_script}" %*\r\n'
+            "exit /b %ERRORLEVEL%\r\n"
+        )
+        launcher.write_text(content, encoding="utf-8", newline="")
+
+        try:
+            import winreg
+            env_key = winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER, "Environment", 0, winreg.KEY_READ | winreg.KEY_WRITE
+            )
+            try:
+                try:
+                    current_path, value_type = winreg.QueryValueEx(env_key, "Path")
+                except FileNotFoundError:
+                    current_path, value_type = "", winreg.REG_EXPAND_SZ
+                entries = [item for item in current_path.split(";") if item]
+                if str(bin_dir).casefold() not in [item.rstrip("\\/").casefold() for item in entries]:
+                    entries.append(str(bin_dir))
+                    winreg.SetValueEx(env_key, "Path", 0, winreg.REG_EXPAND_SZ, ";".join(entries))
+            finally:
+                winreg.CloseKey(env_key)
+            try:
+                import ctypes
+                HWND_BROADCAST = 0xFFFF
+                WM_SETTINGCHANGE = 0x001A
+                ctypes.windll.user32.SendMessageTimeoutW(
+                    HWND_BROADCAST, WM_SETTINGCHANGE, 0, "Environment", 0x0002, 5000, None
+                )
+            except Exception:
+                pass
+        except Exception as exc:
+            print(f"Warning: could not add tor-mcp to the Windows user PATH: {exc}")
+        os.environ["PATH"] = str(bin_dir) + os.pathsep + os.environ.get("PATH", "")
+        return launcher
+
+    bin_dir = Path.home() / ".local" / "bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    # Use the bootstrap interpreter (managed by uv), not .venv, so `--repair`
+    # still works if the project virtual environment was deleted or corrupted.
+    bootstrap_python = Path(sys.executable)
+    cli_script = SCRIPT_DIR / "tor_mcp_cli.py"
+    launcher = bin_dir / "tor-mcp"
+    launcher.write_text(
+        "#!/usr/bin/env sh\n"
+        f"exec {shlex.quote(str(bootstrap_python))} {shlex.quote(str(cli_script))} \"$@\"\n",
+        encoding="utf-8",
+    )
+    os.chmod(launcher, 0o755)
+    updated_profiles = _append_path_to_shell_profiles(bin_dir, sys.platform)
+    os.environ["PATH"] = str(bin_dir) + os.pathsep + os.environ.get("PATH", "")
+    if not updated_profiles and str(bin_dir) not in os.environ.get("PATH", ""):
+        print(f"Add {bin_dir} to PATH to run `tor-mcp`.")
+    return launcher
+
 def print_mcp_json(os_name: str) -> None:
     """Print mcp.json snippet with absolute paths in a box-drawn frame."""
     is_tty = sys.stdout.isatty()
@@ -1352,8 +1457,58 @@ def install_ollama(os_name: str) -> bool:
         return False
 
 
+def _ollama_api_chat_smoke_test(host: str, model: str) -> tuple[bool, str]:
+    """Check the JSON chat behavior used by the agent's query planner.
+
+    This project invokes MCP tools directly; the LLM is used for query planning
+    and answer generation, so native function/tool-calling support is not needed.
+    """
+    url = host.rstrip("/") + "/api/chat"
+    payload = {
+        "model": model,
+        "messages": [
+            {
+                "role": "system",
+                "content": (
+                    'Return JSON only with this shape: '
+                    '{"queries": ["short keyword query", "another query"]}. '
+                    'The queries field must be an array of non-empty strings.'
+                ),
+            },
+            {"role": "user", "content": "Find information about Tor Browser privacy."},
+        ],
+        "format": "json",
+        "stream": False,
+        "options": {"temperature": 0, "num_predict": 128},
+    }
+    request = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json", "User-Agent": "tor-browser-mcp-installer"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=180) as response:
+            data = json.loads(response.read().decode("utf-8"))
+        content = str((data.get("message") or {}).get("content") or "").strip()
+        parsed = json.loads(content)
+        queries = parsed.get("queries") if isinstance(parsed, dict) else None
+        if isinstance(queries, list) and any(isinstance(item, str) and item.strip() for item in queries):
+            sample = ", ".join(item.strip() for item in queries if isinstance(item, str) and item.strip())
+            return True, f"JSON query planning works: {sample[:100]}"
+        return False, "The model responded, but did not produce a non-empty JSON queries array."
+    except Exception as exc:
+        return False, str(exc)
+
+
+def _download_and_register_recommended_model(executable: str) -> str:
+    downloads_dir = SCRIPT_DIR / ".downloads"
+    gguf_path = download_recommended_model(downloads_dir, ca_bundle=get_venv_cert_path())
+    return create_ollama_model(executable, gguf_path, downloads_dir)
+
+
 def configure_ollama(os_name: str) -> dict:
-    """Detect Ollama, let the user select an installed model or pull a new one."""
+    """Configure Ollama and offer the recommended GGUF or another model."""
     previous = _read_previous_ollama_config()
     host = str(previous.get("host") or OLLAMA_DEFAULT_HOST).strip().rstrip("/")
     executable = find_ollama_executable()
@@ -1374,69 +1529,128 @@ def configure_ollama(os_name: str) -> dict:
 
     models = []
     if isinstance(tags, dict):
-        models = sorted({str(item.get("name") or item.get("model") or "").strip() for item in tags.get("models", []) if isinstance(item, dict) and (item.get("name") or item.get("model"))})
+        models = sorted({
+            str(item.get("name") or item.get("model") or "").strip()
+            for item in tags.get("models", [])
+            if isinstance(item, dict) and (item.get("name") or item.get("model"))
+        })
 
-    if tags is None:
-        print("\nOllama is not reachable yet. The rest of the MCP installation can continue.")
-        print("After installing/starting Ollama, run `ollama pull <model>` and rerun installer.py to select it.")
-        return {"host": host, "model": str(previous.get("model") or ""), "embed_model": str(previous.get("embed_model") or ""), "num_ctx": int(previous.get("num_ctx", 32768)), "num_predict": int(previous.get("num_predict", 1200)), "temperature": float(previous.get("temperature", 0.2))}
-
-    print("\nOllama API is available.")
-    if models:
-        print("Installed models:")
-        for index, name in enumerate(models, 1):
-            print(f"  {index}. {name}")
-        print("  n. Download another model")
-        old_model = str(previous.get("model") or "")
-        default_index = models.index(old_model) + 1 if old_model in models else 1
-        if sys.stdin.isatty():
-            choice = input(f"Select the chat model [{default_index}]: ").strip().lower()
-        else:
-            choice = ""
-        if not choice:
-            model = models[default_index - 1]
-        elif choice in ("n", "new", "download"):
-            model = input("Ollama model tag to download (e.g. qwen2.5-coder:3b): ").strip() if sys.stdin.isatty() else ""
-        else:
-            try:
-                model = models[int(choice) - 1]
-            except (ValueError, IndexError):
-                print("Invalid selection; keeping the default installed model.")
-                model = models[default_index - 1]
-    else:
-        print("No models are installed in Ollama yet.")
-        model = input("Model tag to download (e.g. qwen2.5-coder:3b), or Enter to skip: ").strip() if sys.stdin.isatty() else ""
-
-    if model and model not in models:
-        if executable:
-            print(f"\nDownloading Ollama model: {model}")
-            try:
-                subprocess.run([executable, "pull", model], check=True)
-            except Exception as exc:
-                print(f"Model download failed: {exc}")
-                model = str(previous.get("model") or "")
-        else:
-            print("Ollama CLI was not found, so the model cannot be downloaded by this installer.")
-            model = ""
-
-    if model and models and model not in models:
-        updated = ollama_api_get(host)
-        known = {str(item.get("name") or item.get("model") or "") for item in (updated or {}).get("models", []) if isinstance(item, dict)}
-        if model not in known:
-            print("Selected model is not present in Ollama; leaving the model setting empty.")
-            model = ""
-
-    if not model:
-        print("No model selected. The Tor Browser MCP server will still be installed, but Start Research Agent will need a model configured.")
-
-    return {
+    previous_model = str(previous.get("model") or "").strip()
+    settings = {
         "host": host,
-        "model": model,
+        "model": previous_model if previous_model in models else "",
         "embed_model": str(previous.get("embed_model") or ""),
         "num_ctx": int(previous.get("num_ctx", 32768)),
         "num_predict": int(previous.get("num_predict", 1200)),
         "temperature": float(previous.get("temperature", 0.2)),
     }
+
+    if tags is None:
+        # Do not erase a previously saved model just because Ollama is
+        # temporarily offline during repair or first-run setup. The next
+        # successful repair will validate the tag against /api/tags.
+        settings["model"] = previous_model
+        print("\nOllama is not reachable yet. The MCP server can still be installed.")
+        print("Install/start Ollama, then run `tor-mcp --repair` to configure a model.")
+        return settings
+
+    print("\nOllama API is available.")
+    if not sys.stdin.isatty():
+        if settings["model"]:
+            print(f"Keeping the previously configured model: {settings['model']}")
+        else:
+            print("No interactive terminal detected; skipping model download.")
+        return settings
+
+    print("\nChoose the chat model for the research agent:")
+    options: list[tuple[str, str]] = []
+    if settings["model"]:
+        options.append(("keep", f"Keep current model: {settings['model']}"))
+    options.append(("recommended", f"Download recommended Qwen GGUF ({MODEL_OLLAMA_TAG})"))
+    if models:
+        options.append(("installed", "Choose a model already installed in Ollama"))
+    options.append(("pull", "Download another model from the Ollama library"))
+    options.append(("skip", "Skip model setup for now"))
+
+    for index, (_, label) in enumerate(options, 1):
+        suffix = " (default)" if (index == (1 if settings["model"] else 1)) else ""
+        print(f"  {index}. {label}{suffix}")
+    default_choice = "1"
+    raw_choice = input(f"Select an option [{default_choice}]: ").strip()
+    if not raw_choice:
+        raw_choice = default_choice
+    try:
+        selected_index = int(raw_choice) - 1
+        selected_action = options[selected_index][0]
+    except (ValueError, IndexError):
+        print("Invalid selection; keeping the current model setting.")
+        return settings
+
+    selected_model = ""
+    if selected_action == "keep":
+        selected_model = settings["model"]
+    elif selected_action == "recommended":
+        if MODEL_OLLAMA_TAG in models:
+            selected_model = MODEL_OLLAMA_TAG
+            print(f"Recommended model is already installed: {selected_model}")
+        elif not executable:
+            print("Ollama CLI is unavailable; cannot import a GGUF model.")
+        else:
+            try:
+                selected_model = _download_and_register_recommended_model(executable)
+            except Exception as exc:
+                print(f"Recommended model setup failed: {exc}")
+                print("You can retry later with `tor-mcp --repair`.")
+    elif selected_action == "installed":
+        print("\nInstalled models:")
+        for index, name in enumerate(models, 1):
+            print(f"  {index}. {name}")
+        raw_model = input("Choose installed model number: ").strip()
+        try:
+            selected_model = models[int(raw_model) - 1]
+        except (ValueError, IndexError):
+            print("Invalid model selection; leaving the model unchanged.")
+            selected_model = settings["model"]
+    elif selected_action == "pull":
+        selected_model = input("Ollama model tag (e.g. qwen2.5-coder:3b): ").strip()
+        if selected_model and selected_model not in models:
+            if executable:
+                print(f"\nDownloading Ollama model: {selected_model}")
+                try:
+                    subprocess.run([executable, "pull", selected_model], check=True)
+                except Exception as exc:
+                    print(f"Model download failed: {exc}")
+                    selected_model = settings["model"]
+            else:
+                print("Ollama CLI was not found, so the model cannot be downloaded.")
+                selected_model = settings["model"]
+    else:
+        selected_model = settings["model"]
+
+    if selected_model:
+        refreshed = ollama_api_get(host)
+        known = {
+            str(item.get("name") or item.get("model") or "")
+            for item in (refreshed or {}).get("models", [])
+            if isinstance(item, dict)
+        }
+        if selected_model not in known:
+            print(f"Selected model '{selected_model}' is not visible in Ollama; it will not be saved.")
+            selected_model = ""
+
+    if selected_model:
+        print(f"\nChecking Ollama chat API with {selected_model}...")
+        ok, detail = _ollama_api_chat_smoke_test(host, selected_model)
+        if ok:
+            print(f"Model responded successfully: {detail}")
+            settings["model"] = selected_model
+        else:
+            print(f"Model chat check failed: {detail}")
+            print("The model setting was left unchanged. Check Ollama and retry with `tor-mcp --repair`.")
+    else:
+        print("No chat model selected. The MCP server is installed, but the research agent needs a model.")
+
+    return settings
 
 
 # ===========================================================================
@@ -1488,6 +1702,7 @@ def main() -> int:
         display.add_task("tor_browser", "Downloading Tor Browser")
         display.add_task("config", "Configuration")
         display.add_task("launchers", "Launcher scripts")
+        display.add_task("command", "Global tor-mcp command")
 
         # Initial draw of all pending tasks
         with display._lock:
@@ -1651,6 +1866,9 @@ def main() -> int:
             display.finish()
             region = prompt_region()
 
+        # Finish progress output before interactive model-selection prompts.
+        display.finish()
+
         # Configure the local Ollama integration (optional for MCP-only usage).
         ollama_settings = configure_ollama(os_name)
 
@@ -1661,6 +1879,14 @@ def main() -> int:
         # Create launcher scripts
         create_launcher_scripts(os_name)
         display.update("launchers", ProgressDisplay.COMPLETE)
+
+        try:
+            command_path = register_cli_command()
+            print(f"Global command installed: {command_path}")
+            display.update("command", ProgressDisplay.COMPLETE)
+        except Exception as exc:
+            print(f"Warning: could not register the global tor-mcp command: {exc}")
+            display.update("command", ProgressDisplay.ERROR, detail=str(exc))
 
         # Finalize display (idempotent — no-op if already finished by region prompt)
         display.finish()
@@ -1675,6 +1901,7 @@ def main() -> int:
             print("  \033[32m✓\033[0m \033[1mInstallation complete\033[0m")
         else:
             print("  + Installation complete")
+        print("  Run `tor-mcp` to start the research agent. Open a new terminal if the command is not yet on PATH.")
         print()
         return 0
 

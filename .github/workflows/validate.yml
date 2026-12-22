@@ -5,7 +5,7 @@ on:
   pull_request:
 
 jobs:
-  syntax:
+  syntax-and-tests:
     name: Python ${{ matrix.python-version }} / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     strategy:
@@ -26,12 +26,22 @@ jobs:
       - name: Compile Python source
         run: python -m compileall -q .
 
-      - name: Run search-quality unit tests
+      - name: Run unit tests
         run: python -m unittest discover -s tests -v
 
-      - name: Validate example configuration
-        run: python -c "import pathlib,tomllib; tomllib.loads(pathlib.Path('config.example.toml').read_text(encoding='utf-8'))"
+      - name: Validate TOML and model manifest
+        run: >-
+          python -c "import json,pathlib,tomllib; tomllib.loads(pathlib.Path('config.example.toml').read_text(encoding='utf-8')); json.loads(pathlib.Path('model-catalog.json').read_text(encoding='utf-8'))"
 
       - name: Check shell syntax
         if: runner.os != 'Windows'
         run: bash -n install.sh run-agent.sh run-agent.command
+
+      - name: Check PowerShell syntax
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD 'install.ps1'), [ref]$tokens, [ref]$errors) | Out-Null
+          if ($errors.Count -gt 0) { $errors | Format-List; exit 1 }
