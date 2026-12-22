@@ -50,7 +50,7 @@ class CliTests(unittest.TestCase):
             with patch.object(tor_mcp_cli.sys, "executable", "/bootstrap/python"):
                 self.assertEqual(tor_mcp_cli.run_installer(), 0)
         args = call.call_args.args[0]
-        self.assertEqual(args[0], "/bootstrap/python")
+        self.assertEqual(Path(args[0]), Path("/bootstrap/python"))
         self.assertEqual(args[1], str(ROOT / "installer.py"))
 
 
